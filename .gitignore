@@ -35,5 +35,6 @@
 *.fdb_latexmk
 *.toc
 
-# Assignment brief (not our work)
-individualassignment.pdf
+# Report files (add back when finished)
+*.tex
+*.pdf
