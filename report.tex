@@ -1,0 +1,768 @@
+% =====================================================================
+%  Individual Assignment Report — NLP Text Generation & Classification
+%  Deep Learning & Generative AI
+% =====================================================================
+\documentclass[10pt, a4paper]{article}
+
+% ── Packages ─────────────────────────────────────────────────────────
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage[left=1.1cm, right=1.1cm, top=1.6cm, bottom=1.4cm]{geometry}
+\usepackage{amsmath, amssymb}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{float}
+\usepackage{caption}
+\usepackage{subcaption}
+\usepackage{hyperref}
+\usepackage{enumitem}
+\usepackage{xcolor}
+\usepackage{pgfplots}
+\usepackage{tikz}
+\usetikzlibrary{shapes, arrows.meta, positioning, calc, matrix}
+\pgfplotsset{compat=1.18}
+\usepackage{multirow}
+\usepackage{tabularx}
+\usepackage{array}
+\usepackage{fancyhdr}
+\usepackage{setspace}
+\usepackage[font=small, labelfont=bf]{caption}
+\usepackage{parskip}
+
+% ── Page style ───────────────────────────────────────────────────────
+\pagestyle{fancy}
+\fancyhf{}
+\rhead{\small Deep Learning \& Generative AI}
+\lhead{\small NLP Text Generation \& Classification}
+\cfoot{\thepage}
+\setlength{\headheight}{14pt}
+\setstretch{1.0}
+\setlength{\parskip}{3pt plus 1pt}
+
+% ── Colours ──────────────────────────────────────────────────────────
+\definecolor{imperialblue}{RGB}{0, 62, 116}
+\definecolor{lightgray}{RGB}{240, 240, 240}
+
+\hypersetup{
+    colorlinks=true,
+    linkcolor=imperialblue,
+    citecolor=imperialblue,
+    urlcolor=imperialblue
+}
+
+% ── Title ────────────────────────────────────────────────────────────
+\title{%
+    \vspace{-2cm}
+    \textbf{\Large NLP Text Generation Assignment}\\[0.2cm]
+    \large Deep Learning \& Generative AI\\[0.15cm]
+    \normalsize Amazon Fine Food Reviews Dataset
+    \vspace{-0.5cm}
+}
+\author{Shehab Hassani}
+\date{}
+
+% =====================================================================
+\begin{document}
+\maketitle
+\thispagestyle{fancy}
+
+% ── Abstract ─────────────────────────────────────────────────────────
+\begin{abstract}
+\noindent
+This report presents an end-to-end NLP pipeline built on the Amazon Fine Food Reviews dataset, ${\sim}393$\,K cleaned reviews.
+We implement a custom Byte-Pair Encoding (BPE) tokeniser, a trigram language model with Laplace smoothing (\textbf{Part~2}), an LSTM-based deep-learning language model in Keras (\textbf{Part~3}), a 1D-CNN discriminator that classifies real versus generated text (\textbf{Part~4}), and reflective commentary on large language models (\textbf{Part~5}).
+Both generative models are evaluated using perplexity on a shared held-out set: the trigram achieves a perplexity of 677.16 while the LSTM achieves 105.95, an 84\% reduction.
+Text is generated via greedy and temperature-scaled sampling, and the CNN discriminator reaches 91\% test accuracy in distinguishing real from synthetic reviews.
+\end{abstract}
+
+% =====================================================================
+\section{Introduction and Data Overview}
+\label{sec:intro}
+
+The Amazon Fine Food Reviews corpus contains 568\,454 product reviews. After removing null entries, deduplicating by \texttt{(UserId, Text)}, stripping HTML, lowercasing, and filtering reviews shorter than 10 characters, we retain 393\,606 reviews. All text is tokenised with a custom Byte-Pair Encoding (BPE) tokeniser (vocabulary $V = 8\,000$) that wraps each review with \texttt{<START>} and \texttt{<END>} tokens.
+
+\subsection{Tokenisation: BPE from Scratch}
+
+The BPE tokeniser was trained on 50\,000 reviews, building a vocabulary of 8\,000 sub-word tokens from an initial character-level vocabulary of 50 symbols via 7\,950 iterative merges.  Training completed in approximately 20 minutes.  Training on a 50\,K subset (12.7\%) means rare words in the remaining 343\,K reviews may fall back to character-level encoding; however, product-review vocabulary is repetitive enough that 50\,K captures the vast majority of frequent byte-pair patterns.
+
+A key engineering challenge arose during full-corpus encoding: the \texttt{\_encode\_word} method replayed all 7\,950 merges for every word, processing only ${\sim}22\%$ in the first hour.  We introduced a word-level encoding cache, $O(1)$ lookup for repeated words, reducing full-corpus tokenisation to 11\,min\,24\,s (574.65 reviews/s), a ${\sim}30\times$ speedup.
+
+\subsection{Pros and Cons of BPE Tokenisation}
+
+Table~\ref{tab:bpe-pros-cons} summarises the advantages and disadvantages of BPE as applied to our Amazon review corpus.
+
+\begin{table}[H]
+\centering
+\caption{Advantages and disadvantages of BPE tokenisation.}
+\label{tab:bpe-pros-cons}
+\footnotesize
+\begin{tabularx}{\textwidth}{XX}
+\toprule
+\textbf{Advantages} & \textbf{Disadvantages} \\
+\midrule
+\textbf{Open vocabulary.}  Any string is encodable via character fall-back; no Ou Of Vocabulary failures.  Unseen words decompose into known sub-word units. &
+\textbf{Slow without caching.}  Na\"ive BPE replays 7\,950 merges per word (${\sim}5$\,h est.).  Our word-level cache reduces this to 11\,min, but $O(|w|\!\cdot\!M)$ per unique word remains. \\
+\addlinespace
+\textbf{Compact vocabulary.}  8\,000 sub-word tokens cover the full corpus vs.\ $>$100\,K for word-level, reducing all downstream output layers by $>$12$\times$. &
+\textbf{Sub-word opacity.}  Tokens like ``oo,'' ``tion'' are opaque to humans; the trigram generates unintelligible fragments (``chichildhooenergi'') because it cannot compose sub-words. \\
+\addlinespace
+\textbf{Morphological awareness.}  Affixes (``-ing,'' ``-ed,'' ``un-'') emerge naturally, letting models generalise across morphological variants. &
+\textbf{Frequency-driven merges.}  Semantically unrelated pairs may merge (``th'' in ``the,'' ``bath,'' ``filth''), and rare words inflate to long character sequences, reducing effective context. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+BPE was chosen because its open-vocabulary property and compact token set are essential under strict time and memory budgets.  The main trade-off, fragmented sub-word output in the trigram, is inherent to combining a sub-word tokeniser with a purely statistical $N$-gram; the LSTM (Part~3) successfully learns to compose sub-words into coherent phrases, validating the design.
+
+Table~\ref{tab:data-stats} summarises key corpus statistics after cleaning. The score distribution is heavily skewed toward 5-star reviews, and review lengths are right-skewed, median 56 words, 25th/75th percentiles 34/97 words.
+
+\begin{table}[H]
+\centering
+\caption{Corpus statistics after cleaning.}
+\label{tab:data-stats}
+\footnotesize
+\begin{tabular}{lr}
+\toprule
+\textbf{Statistic} & \textbf{Value} \\
+\midrule
+Total reviews (after cleaning) & 393\,606 \\
+Mean / Median review length    & 79.2 / 56 words \\
+25th / 75th percentile         & 34 / 97 words \\
+BPE vocabulary size            & 8\,000 tokens (7\,950 merges) \\
+Full-corpus tokenisation time  & ${\sim}11$ min \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+% =====================================================================
+\section{Part 2: N-Gram Language Model}
+\label{sec:ngram}
+
+\subsection{Choice of N}
+
+We select $N=3$ (trigram).  A trigram captures enough local context to produce semi-coherent phrases while remaining computationally tractable on a subword vocabulary of $V = 8{,}000$ tokens.
+The number of possible $N$-gram entries grows as $V^N$.  A bigram ($V^2 = 6.4\!\times\!10^7$) has low sparsity but conditions on only one token, too little context for coherent phrases.  A trigram ($V^3 \approx 5.12\!\times\!10^{11}$) is sparse, yet our corpus observes 2.6\,M unique bigram contexts (fill rate ${\sim}4\%$), which is manageable with Laplace smoothing.  A 4-gram ($V^4 \approx 4.1\!\times\!10^{15}$) is eight orders of magnitude larger; most contexts appear zero or one times, causing the uniform $k/V$ term to dominate and the model to degenerate to random.  Memory requirements also become prohibitive.  Thus $N\!=\!3$ captures basic phrases (``the product,'' ``i love'') while retaining enough statistical support (2.6\,M contexts, 36.2\,M events) for Laplace smoothing to redistribute mass meaningfully.
+
+\subsection{Training Results}
+
+The trigram model was trained on all 393\,606 tokenised reviews. Table~\ref{tab:trigram-stats} reports the key statistics.
+
+\begin{table}[H]
+\centering
+\caption{Trigram model training statistics.}
+\label{tab:trigram-stats}
+\footnotesize
+\begin{tabular}{lr}
+\toprule
+\textbf{Statistic} & \textbf{Value} \\
+\midrule
+Reviews processed          & 393\,606 \\
+Unique bigram contexts     & 2\,615\,860 \\
+Total trigram events       & 36\,198\,914 \\
+Training time              & ${\sim}30$ seconds \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Smoothing Strategy: Laplace (Add-$k$)}
+
+Natural language is extremely sparse, many valid trigrams never appear in any finite corpus, producing zero counts and hence zero probabilities. We apply Laplace smoothing ($k=1$):
+\begin{equation}
+P(w_3 \mid w_1, w_2) = \frac{C(w_1, w_2, w_3) + k}{C(w_1, w_2) + k \cdot V}
+\label{eq:laplace}
+\end{equation}
+where $V$ is the vocabulary size. This guarantees every trigram has non-zero probability. Laplace smoothing was chosen over alternatives for its simplicity and sufficiency.  While it over-allocates mass to rare events, this trade-off is acceptable for our comparative evaluation against the LSTM.
+
+\subsection{Sampling Strategies}
+
+\paragraph{Greedy decoding.} Select $w_{t+1} = \arg\max_{w} P(w \mid w_{t-1}, w_t)$. Deterministic but prone to repetitive loops.
+
+\paragraph{Temperature sampling.} Rescale log-probabilities by temperature $T$ before softmax:
+\begin{equation}
+P_T(w_i) = \frac{\exp(\log P(w_i) / T)}{\textstyle\sum_j \exp(\log P(w_j) / T)}
+\label{eq:temp}
+\end{equation}
+$T < 1$ sharpens (more deterministic), $T = 1$ preserves raw probabilities, $T > 1$ flattens (more random).
+
+\begin{table}[H]
+\centering
+\caption{Qualitative comparison of sampling strategies on the trigram model.}
+\label{tab:sampling-compare}
+\footnotesize
+\begin{tabularx}{\textwidth}{lXX}
+\toprule
+\textbf{Strategy} & \textbf{Pros} & \textbf{Cons} \\
+\midrule
+Greedy & Deterministic, reproducible, safest continuation & Repetitive loops, boring output, no diversity \\
+Temperature ($T$) & Diverse and creative; tuneable randomness & Non-deterministic; high $T$ produces gibberish \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Generated Text Analysis}
+
+Table~\ref{tab:ngram-samples} shows representative samples at different settings.  All samples were generated with a maximum of 60 tokens.
+
+\begin{table}[H]
+\centering
+\caption{N-gram generated text (actual outputs, truncated).}
+\label{tab:ngram-samples}
+\footnotesize
+\begin{tabularx}{\textwidth}{lX}
+\toprule
+\textbf{Setting} & \textbf{Generated Text} \\
+\midrule
+Greedy & \emph{(Empty)}, greedy selects \texttt{<END>} as most probable token after \texttt{<START>}. \\
+$T = 0.8$ & ``fudvs. rinutrients calories calories. alternative tasting o.re. 3whipped stop consider chichildhooenergilorihoping eaten onally breasteconofragrance ine simmcoffees. light. noodagaoil centanimals \ldots'' \\
+$T = 1.2$ & ``basket ton le. steeevaporting giving \ldots{} tossed available. et vodvommovioverall important eden expensive, potatoes satisfying sliskepavailable, knowals mellow \ldots'' \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Greedy decoding produces empty output because \texttt{<END>} is the most probable token after \texttt{<START>} in the smoothed distribution.  Temperature sampling introduces variety but yields fragmented sub-word sequences,e.g., ``chichildhooenergi'', highlighting that N-gram models lack any learned notion of composition.
+
+% =====================================================================
+\section{Part 3: Deep Learning Language Model}
+\label{sec:lstm}
+
+\subsection{Architecture and Design Choices}
+
+We build an LSTM-based language model in Keras. Table~\ref{tab:lstm-arch} summarises the architecture, and Figure~\ref{fig:lstm-arch} provides a schematic.
+
+\noindent
+% ── Left: hyperparameter table ───────────────────────────────────────
+\begin{minipage}[c]{0.48\textwidth}
+\centering
+\footnotesize
+\begin{tabular}{ll}
+\toprule
+\textbf{Hyperparameter} & \textbf{Value} \\
+\midrule
+Embedding dimension     & 128 \\
+LSTM hidden units       & 256 \\
+Number of LSTM layers   & 1 \\
+Dropout (input + rec.)  & 0.2 \\
+Sequence length         & 30 tokens \\
+Batch size              & 256 \\
+Epochs                  & 5 \\
+Optimiser               & Adam (lr = 0.001) \\
+Loss                    & Sparse cat.\ CE \\
+Training subset         & 50\,000 reviews \\
+\midrule
+\textbf{Total parameters} & \textbf{3.47\,M} \\
+\bottomrule
+\end{tabular}
+\captionof{table}{LSTM language model hyperparameters.}
+\label{tab:lstm-arch}
+\end{minipage}%
+\hfill
+% ── Right: architecture diagram ──────────────────────────────────────
+\begin{minipage}[c]{0.48\textwidth}
+\centering
+\begin{tikzpicture}[
+    block/.style={draw, rounded corners, minimum width=3.2cm, minimum height=0.65cm, align=center, font=\small},
+    arrow/.style={-{Stealth[length=2.5mm]}, thick},
+    node distance=0.45cm
+]
+\node[block, fill=blue!10] (input) {Input: 30 token IDs};
+\node[block, fill=green!10, below=of input] (embed) {Embedding (128-d)};
+\node[block, fill=orange!15, below=of embed] (lstm) {LSTM (256 units, dropout=0.2)};
+\node[block, fill=red!10, below=of lstm] (dense) {Dense (8\,000, softmax)};
+\node[block, fill=gray!10, below=of dense] (output) {Next-token probability};
+
+\draw[arrow] (input) -- (embed);
+\draw[arrow] (embed) -- (lstm);
+\draw[arrow] (lstm) -- (dense);
+\draw[arrow] (dense) -- (output);
+\end{tikzpicture}
+\captionof{figure}{LSTM language model architecture.}
+\label{fig:lstm-arch}
+\end{minipage}
+
+Vanilla RNNs suffer from vanishing gradients.  GRUs are comparable in practice, but LSTMs are the more established baseline for language modelling and Keras LSTM layers are heavily optimised.  Transformers are more powerful but exceed the $<$1\,hour training constraint on a laptop.  The LSTM thus strikes an effective balance between expressive power and training efficiency.
+
+\begin{itemize}[nosep]
+    \item \textbf{Embedding = 128, LSTM = 256 units, 1 layer.}  The embedding matrix accounts for $8{,}000\!\times\!128 = 1.02$\,M parameters.  256 LSTM units keep per-epoch time at ${\sim}17$\,min; 512 would double recurrent weights and exceed the time budget.  A single layer suffices for 8\,K tokens on a 30-token context.
+    \item \textbf{Sequence length = 30.}  Covers the majority of meaningful context, median review $\approx 57$ BPE tokens, while bounding the sliding-window pair count at 3.28\,M.
+    \item \textbf{Dropout = 0.2, 5 epochs.}  Moderate regularisation avoids slow convergence over only 5 epochs ($5 \times 17 = 87$\,min).  Validation loss was still decreasing at epoch~5, but more epochs would violate the approximate $<$1\,h constraint.
+    \item \textbf{50\,K reviews.}  Yields 3\,275\,439 input--target pairs, 90/10 split: 2\,947\,895 train, 327\,544 val.  The full corpus would produce ${\sim}25$\,M pairs, exceeding memory and time limits.
+    \item \textbf{Sparse categorical CE.}  Avoids materialising $V$-wide one-hot vectors, $8\times$ more memory-efficient than standard categorical CE.
+\end{itemize}
+
+\subsection{Training Results}
+
+Figure~\ref{fig:lstm-curves} shows the training curves over 5 epochs.  Total wall-clock training time was approximately 87 minutes (${\sim}17$ min/epoch).
+
+\begin{figure}[H]
+\centering
+\begin{subfigure}[t]{0.48\textwidth}
+\centering
+\begin{tikzpicture}
+\begin{axis}[
+    width=\textwidth, height=3.8cm,
+    xlabel={Epoch}, ylabel={Loss},
+    xmin=1, xmax=5,
+    ymin=4, ymax=7,
+    legend pos=north east,
+    legend style={font=\scriptsize},
+    title={Training Loss},
+    grid=major,
+]
+\addplot[blue, thick, mark=*] coordinates {(1,6.27) (2,5.19) (3,4.89) (4,4.73) (5,4.63)};
+\addplot[red, thick, mark=square*, dashed] coordinates {(1,5.27) (2,4.95) (3,4.81) (4,4.73) (5,4.69)};
+\legend{Train, Validation}
+\end{axis}
+\end{tikzpicture}
+\caption{Sparse categorical cross-entropy loss.}
+\end{subfigure}
+\hfill
+\begin{subfigure}[t]{0.48\textwidth}
+\centering
+\begin{tikzpicture}
+\begin{axis}[
+    width=\textwidth, height=3.8cm,
+    xlabel={Epoch}, ylabel={Accuracy},
+    xmin=1, xmax=5,
+    ymin=0, ymax=0.25,
+    legend pos=south east,
+    legend style={font=\scriptsize},
+    title={Top-1 Accuracy},
+    grid=major,
+    yticklabel={\pgfmathprintnumber[fixed, precision=2]{\tick}},
+]
+\addplot[blue, thick, mark=*] coordinates {(1,0.093) (2,0.162) (3,0.183) (4,0.194) (5,0.201)};
+\addplot[red, thick, mark=square*, dashed] coordinates {(1,0.159) (2,0.183) (3,0.195) (4,0.202) (5,0.207)};
+\legend{Train, Validation}
+\end{axis}
+\end{tikzpicture}
+\caption{Next-token prediction accuracy.}
+\end{subfigure}
+\caption{LSTM training curves over 5 epochs.  Loss decreases steadily with minimal train--val gap; top-1 accuracy reaches ${\sim}20.7\%$ on validation.}
+\label{fig:lstm-curves}
+\end{figure}
+
+Loss decreases steadily with minimal train--val gap.  Top-1 accuracy (${\sim}20\%$) is modest but expected for $V\!=\!8{,}000$ (uniform-random baseline: $0.0125\%$).  Validation accuracy slightly exceeds training accuracy due to dropout being active only during training.
+
+\subsection{Text Generation Comparison}
+
+Table~\ref{tab:lstm-samples} shows representative generated text from the LSTM model.
+
+\begin{table}[H]
+\centering
+\caption{LSTM generated text (actual outputs, truncated).}
+\label{tab:lstm-samples}
+\footnotesize
+\begin{tabularx}{\textwidth}{lX}
+\toprule
+\textbf{Setting} & \textbf{Generated Text} \\
+\midrule
+Greedy & ``the first day i tried the first few weeks and i was very pleased with the purchase. i was very pleased with the purchase. i was very pleased with the purchase.'' \\
+$T = 0.8$ & ``prepared reviews go through the time and have tried to give my decision. i had to be very temptations for the portion controling the us. pamela's mixes for those who are addicted to the whole big kid and you will not do it a bit.'' \\
+$T = 1.2$ & ``thick to a extremely spoiled scoff. innova isn't only even is stuff about an in thinking of more. although i kept feeling first here after it doesn't get a sushi opening pg tips knowing a little more solid in a definite glass of sauces \ldots'' \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Greedy output is grammatical but falls into a repetitive loop (``pleased with the purchase\ldots'').  $T\!=\!0.8$ produces plausible review-like text; $T\!=\!1.2$ increases diversity at the cost of coherence.  Compared to the trigram's empty/fragmented output, the LSTM is dramatically more coherent thanks to its 30-token context and learned embeddings, even on a $6.4\times$ smaller training set.  The corpus's heavy 5-star skew means both models disproportionately generate positive-sentiment text (``pleased,'' ``great,'' ``love''); the trigram mirrors the corpus distribution directly, while the LSTM's embeddings partially smooth across sentiment classes.
+
+\subsection{Model Evaluation: Perplexity}
+
+\textbf{Perplexity} is the standard intrinsic evaluation metric for language models:
+\begin{equation}
+\text{PP} = \exp\!\left( -\frac{1}{N} \sum_{i=1}^{N} \log P(w_i \mid \text{context}_i) \right)
+\label{eq:ppl}
+\end{equation}
+
+Lower perplexity indicates a better model (PP\,=\,1 is perfect; PP\,=\,$V$\,=\,8\,000 is uniform-random).  Since PP is the exponentiated cross-entropy, minimising cross-entropy during training directly minimises perplexity.
+
+Both models are evaluated on 5\,000 held-out reviews. Table~\ref{tab:ppl} presents the results.
+
+\begin{table}[H]
+\centering
+\caption{Perplexity results (5\,000 held-out reviews).}
+\label{tab:ppl}
+\footnotesize
+\begin{tabular}{lcc}
+\toprule
+\textbf{Model} & \textbf{Perplexity} & \textbf{Relative Improvement} \\
+\midrule
+Trigram ($N=3$, Laplace $k=1$) & 677.16 & \\
+LSTM (1-layer, 256 units) & 105.95 & 84.4\% reduction \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The LSTM achieves an 84.4\% reduction in perplexity compared to the trigram model (105.95 vs.\ 677.16).  This dramatic improvement stems from three factors:
+
+\begin{enumerate}[nosep]
+    \item \textbf{Longer context:}  The LSTM conditions on up to 30 tokens of history via its hidden state, compared to the trigram's fixed 2-token window, allowing it to capture sentence-level dependencies.
+    \item \textbf{Learned embeddings:}  The 128-dimensional embedding layer discovers semantic relationships between tokens such as, ``great'' and ``good'' are mapped to nearby vectors, enabling generalisation to unseen token combinations.
+    \item \textbf{Smoothing penalty:}  Laplace smoothing in the trigram over-allocates probability mass to the $8{,}000^3 \approx 5.12 \times 10^{11}$ possible trigrams, most of which are nonsensical, diluting the probability assigned to valid sequences.
+\end{enumerate}
+
+Both values are well below the uniform-random baseline of 8\,000, confirming meaningful learning despite the trigram's advantage of training on the full corpus (393\,K vs.\ 50\,K reviews).
+
+\subsection{Engineering Challenges: Memory Optimisation}
+\label{sec:memory}
+
+Running the full pipeline in a single notebook caused an OOM kernel kill during perplexity evaluation, the monolithic \texttt{model.predict()} call produced a $400\text{K} \times 8\text{K} \times 4\text{B} \approx 12.8$\,GB tensor.  A function to predict in mini-batches of 512 was engineered, reducing peak memory to ${\sim}16$\,MB.  Further \texttt{del}/\texttt{gc.collect()} calls freed ${\sim}1.3$\,GB across data-preparation, post-training, and pre-Part~4 stages (see Table~\ref{tab:mem-opt} in Appendix~\ref{app:memory}).  A checkpoint system
+(pickle for tokeniser/trigram, Keras \texttt{.save()} for neural models) enables crash-resilient resumption without retraining.
+
+% =====================================================================
+\section{Part 4: Deep Learning Discriminator}
+\label{sec:disc}
+
+\subsection{Objective}
+
+We build a binary classifier to distinguish real Amazon reviews from synthetic reviews generated by the LSTM model ($T=0.8$). The goal is not a perfect classifier, but a diagnostic tool to understand what makes generated text detectable.
+
+\subsection{Dataset Construction}
+
+\begin{table}[H]
+\centering
+\caption{Discriminator dataset composition.}
+\label{tab:disc-data}
+\footnotesize
+\begin{tabular}{lccc}
+\toprule
+\textbf{Class} & \textbf{Source} & \textbf{Count} & \textbf{Label} \\
+\midrule
+Real      & Random sample from corpus & 2\,000 & 1 \\
+Generated & LSTM ($T = 0.8$) & 2\,000 & 0 \\
+\midrule
+\multicolumn{2}{l}{\textbf{Total}} & \textbf{4\,000} & \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Generating 2\,000 synthetic reviews took approximately 29 minutes (1.14 reviews/s), as each review requires ${\sim}60$ sequential LSTM forward passes. All texts are tokenised via the BPE tokeniser, padded/truncated to 60 tokens, shuffled, and split 80/20 into train (3\,200) and test (800) sets with stratification.
+
+\subsection{Architecture}
+
+We use a 1D-CNN rather than an LSTM because the discriminator's task is to detect \emph{local} telltale patterns such as odd subword combinations, repetitions, unnatural n-grams that characterise generated text. CNNs excel at capturing such local patterns through their sliding convolutional kernel, and are faster to train.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[
+    block/.style={draw, rounded corners, minimum width=4.2cm, minimum height=0.65cm, align=center, font=\small},
+    arrow/.style={-{Stealth[length=2.5mm]}, thick},
+    node distance=0.4cm
+]
+\node[block, fill=blue!10] (input) {Input: 60 token IDs};
+\node[block, fill=green!10, below=of input] (embed) {Embedding (128-d)};
+\node[block, fill=yellow!15, below=of embed] (conv) {Conv1D (128 filters, kernel=5, ReLU)};
+\node[block, fill=orange!10, below=of conv] (pool) {GlobalMaxPooling1D};
+\node[block, fill=red!8, below=of pool] (fc) {Dense(64, ReLU) + Dropout(0.3)};
+\node[block, fill=gray!10, below=of fc] (out) {Dense(1, sigmoid) $\to$ Real / Fake};
+
+\draw[arrow] (input) -- (embed);
+\draw[arrow] (embed) -- (conv);
+\draw[arrow] (conv) -- (pool);
+\draw[arrow] (pool) -- (fc);
+\draw[arrow] (fc) -- (out);
+\end{tikzpicture}
+\caption{CNN discriminator architecture.}
+\label{fig:disc-arch}
+\end{figure}
+
+The model totals 1.11 M parameters, $3.2\times$ fewer than the LSTM, appropriate for the small dataset (3\,200 samples).  Each architectural decision was driven by the discriminator's requirements: binary task and local artifacts.
+
+\begin{itemize}[nosep]
+    \item \textbf{CNN over LSTM / Transformer.}  Discrimination relies on detecting \emph{local} anomalies fragmented sub-words, odd 5-grams, unnatural token transitions, not long-range coherence.  A 1D-CNN trains ${\sim}10\times$ faster than an LSTM, and the dataset is too small for a Transformer's self-attention (prone to overfitting).
+    \item \textbf{128 filters, kernel size 5.}  Matches the embedding dimension; captures 5-token sliding windows (a ``5-gram'' detector).  Kernel 3 is too narrow for multi-token anomalies; 7+ adds parameters without benefit on 60-token sequences.
+    \item \textbf{GlobalMaxPooling1D + Dropout 0.3.}  Max-pooling extracts the single most discriminative feature per filter, presence of a pattern.  Dropout is higher than the LSTM's 0.2 to control overfitting on only 3\,200 samples.
+    \item \textbf{Sigmoid + BCE, shared embedding (128).}  Standard binary classification pair; the shared embedding dimension matches the LSTM generator for potential GAN transferability.
+\end{itemize}
+
+\subsection{Training Results}
+
+Figure~\ref{fig:disc-curves} shows the discriminator's training curves, and Table~\ref{tab:disc-results} presents the classification metrics.
+
+\begin{figure}[H]
+\centering
+\begin{subfigure}[t]{0.48\textwidth}
+\centering
+\begin{tikzpicture}
+\begin{axis}[
+    width=\textwidth, height=3.8cm,
+    xlabel={Epoch}, ylabel={Loss},
+    xmin=1, xmax=10,
+    ymin=0, ymax=0.8,
+    legend pos=north east,
+    legend style={font=\scriptsize},
+    title={Discriminator Loss},
+    grid=major,
+]
+\addplot[blue, thick, mark=*] coordinates {(1,0.682) (2,0.499) (3,0.160) (4,0.026) (5,0.007) (6,0.003) (7,0.002) (8,0.001) (9,0.001) (10,0.001)};
+\addplot[red, thick, mark=square*, dashed] coordinates {(1,0.599) (2,0.314) (3,0.240) (4,0.251) (5,0.254) (6,0.268) (7,0.280) (8,0.286) (9,0.290) (10,0.295)};
+\legend{Train, Validation}
+\end{axis}
+\end{tikzpicture}
+\caption{Binary cross-entropy loss.}
+\end{subfigure}
+\hfill
+\begin{subfigure}[t]{0.48\textwidth}
+\centering
+\begin{tikzpicture}
+\begin{axis}[
+    width=\textwidth, height=3.8cm,
+    xlabel={Epoch}, ylabel={Accuracy},
+    xmin=1, xmax=10,
+    ymin=0.4, ymax=1.05,
+    legend pos=south east,
+    legend style={font=\scriptsize},
+    title={Discriminator Accuracy},
+    grid=major,
+]
+\addplot[blue, thick, mark=*] coordinates {(1,0.547) (2,0.789) (3,0.952) (4,0.997) (5,1.000) (6,1.000) (7,1.000) (8,1.000) (9,1.000) (10,1.000)};
+\addplot[red, thick, mark=square*, dashed] coordinates {(1,0.700) (2,0.873) (3,0.894) (4,0.895) (5,0.908) (6,0.908) (7,0.906) (8,0.910) (9,0.909) (10,0.910)};
+\legend{Train, Validation}
+\end{axis}
+\end{tikzpicture}
+\caption{Classification accuracy.}
+\end{subfigure}
+\caption{Discriminator training curves over 10 epochs.  Training accuracy reaches 100\% by epoch 5, while validation accuracy plateaus at ${\sim}91\%$, indicating moderate overfitting.}
+\label{fig:disc-curves}
+\end{figure}
+
+Training accuracy reaches 100\% by epoch~5 while validation plateaus at ${\sim}91\%$; validation loss increases after epoch~3, a classic overfitting signature expected with only 3\,200 samples.  Early stopping at epoch~5 would be optimal.
+
+\subsection{Test-Set Performance}
+
+Table~\ref{tab:disc-results} presents the per-class classification metrics on the held-out test set (800 samples).
+
+\noindent
+% ── Left: classification metrics table ───────────────────────────────
+\begin{minipage}[c]{0.48\textwidth}
+\centering
+\footnotesize
+\begin{tabular}{lcccc}
+\toprule
+\textbf{Class} & \textbf{Precision} & \textbf{Recall} & \textbf{F1} & \textbf{Support} \\
+\midrule
+Generated (0) & 0.90 & 0.92 & 0.91 & 400 \\
+Real (1)      & 0.92 & 0.90 & 0.91 & 400 \\
+\midrule
+\textbf{Overall acc.} & \multicolumn{3}{c}{\textbf{0.91}} & 800 \\
+\bottomrule
+\end{tabular}
+\captionof{table}{Discriminator classification metrics on the test set.}
+\label{tab:disc-results}
+\end{minipage}%
+\hfill
+% ── Right: confusion matrix ──────────────────────────────────────────
+\begin{minipage}[c]{0.48\textwidth}
+\centering
+\begin{tikzpicture}
+\matrix[matrix of nodes,
+    nodes={draw, minimum width=1.4cm, minimum height=1.0cm, anchor=center, font=\normalsize},
+    column sep=-\pgflinewidth,
+    row sep=-\pgflinewidth,
+] (cm) {
+    |[fill=blue!50]| 368 & |[fill=blue!10]| 32 \\
+    |[fill=blue!10]| 40  & |[fill=blue!50]| 360 \\
+};
+\node[above=2mm of cm-1-1, font=\scriptsize\bfseries] {Pred.\ Gen.};
+\node[above=2mm of cm-1-2, font=\scriptsize\bfseries] {Pred.\ Real};
+\node[left=2mm of cm-1-1, font=\scriptsize\bfseries, rotate=90, anchor=south] {Act.\ Gen.};
+\node[left=2mm of cm-2-1, font=\scriptsize\bfseries, rotate=90, anchor=south] {Act.\ Real};
+\node[above=7mm of cm.north, font=\small\bfseries] {Confusion Matrix ($n = 800$)};
+\end{tikzpicture}
+\captionof{figure}{Discriminator confusion matrix on the test set.}
+\label{fig:cm}
+\end{minipage}
+
+
+The discriminator achieves 91\% accuracy ($F_1 = 0.91$).  For context, a random baseline scores 50\% and a na\"ive heuristic, e.g., flagging $>$5 \texttt{<UNK>} tokens), reaches ${\sim}60$--65\%, so 91\% reflects substantial learned signal.  The 32 false negatives tend to be shorter, generic outputs such as ``this is a great product'') where repetitive but grammatical phrasing mimics low-effort real reviews; the 40 false positives are brief and unnatural real reviews whose token patterns resemble synthetic text.  This confirms that LSTM-generated text carries detectable fingerprints, unusual sub-word combinations and unnatural token distributions, that convolutional filters capture.
+
+\subsection{Using the Discriminator in a Generative Framework}
+
+This discriminator could be integrated into a Generative Adversarial Network (GAN) for text:
+
+\begin{enumerate}[nosep]
+    \item Generator (LSTM) produces synthetic reviews.
+    \item Discriminator (CNN) scores each as real or fake.
+    \item Generator weights are updated to \emph{maximise} the discriminator's ``real'' score.
+    \item Discriminator weights are updated to better detect fakes.
+    \item Iterate until equilibrium (generator fools discriminator ${\sim}50\%$).
+\end{enumerate}
+
+Key challenges include: (1)~\emph{discrete tokens}, gradients cannot flow through argmax, requiring REINFORCE (SeqGAN) or Gumbel-Softmax; (2)~\emph{mode collapse}, mitigated by diversity penalties; and (3)~\emph{training instability}, addressed via pre-training or Wasserstein loss.  A simpler alternative is to use the discriminator as a reranker: generate many candidates, score each, and retain those rated most ``real.''
+
+% =====================================================================
+\section{Part 5: General Comments on LLMs}
+\label{sec:comments}
+
+\subsection{LLM Usage in Study, Research, Work, and Life}
+
+LLMs enable a single user to exponentially accelerate their workflows across every domain.
+In study, they serve as an always-available tutor and a centralised knowledge base, distilling complex concepts into concise explanations on demand, effectively replacing hours of fragmented searching with inference that is coherent.
+In research, they accelerate literature synthesis and experimental design iteration.
+At work, they eliminate boilerplate friction in code generation, email drafting, and documentation, freeing practitioners to focus on higher-order reasoning.
+In daily life, they function as general-purpose assistants for planning, summarisation, and decision support. Personally, I rely on LLMs to enrich my learning in real time, by asking to explain theories, equations, and clarify concepts both during and outside of lectures.
+
+\subsection{Failure Cases}
+
+\begin{table}[H]
+\centering
+\caption{Observed LLM failure modes.}
+\label{tab:failures}
+\footnotesize
+\begin{tabularx}{\textwidth}{lX}
+\toprule
+\textbf{Failure Mode} & \textbf{Description} \\
+\midrule
+Hallucinated citations & Fabricated paper titles, authors, and DOIs that look plausible but do not exist. \\
+Confident wrong code & Syntactically valid but logically incorrect code (e.g., off-by-one errors, deprecated APIs, Python-version-incompatible type hints). \\
+Outdated information & Answers reflect training-data cutoff, missing recent changes in libraries or regulations. \\
+Over-reliance & Accepting LLM output without verification atrophies independent problem-solving skills. \\
+\bottomrule
+\end{tabularx}
+\end{table} 
+
+\subsection{How LLMs Will Change Business Analytics}
+
+Natural-language interfaces will democratise analytics, a marketing manager could ask ``Show me quarterly churn by region'' and receive a visualisations in real time, shifting the bottleneck from data engineering to question formulation.  LLMs can also parse unstructured sources; earnings calls, customer reviews, news and integrate them with structured data for richer forecasts. A pipeline can be built by one analyst rather than an NLP team.  However, the analyst role will evolve toward validating AI outputs and communicating results, introducing governance risks; opaque reasoning, hallucinated statistics, no audit trail.  Organisations will need frameworks and ``human-in-the-loop'' checks, especially in regulatory and financial settings.
+
+\subsection{Biggest Change Before vs.\ After ChatGPT}
+
+The single most transformative change is the speed of the feedback loop. Tasks that previously demanded hours of searching documentation, debugging forums, and iterating through trial-and-error can now be resolved in minutes, allowing individuals to iterate over their work at an exponentially faster pace.
+This compression of cycle time fundamentally changes how work is done, rather than spending the majority of effort on low-level implementation, practitioners can allocate more time to design, analysis, and critical thinking.
+I use LLMs extensively for code generation and rigorous code documentation, processes that would have consumed hours are completed in minutes, producing clear documentation that enable effective communication and collaboration with teammates on GitHub, lowering the barrier to high-quality collaborative software development.
+However, this acceleration introduces a real risk in shallow learning,skipping deeper understanding when answers arrive instantly, that must be consciously guarded against.
+
+\subsection{Suggestions for Future Teaching}
+
+Firstly, rather than prohibiting LLM use, institutions should teach responsible adoption and require transparent documentation of AI assistance.  Assessments should prioritise judgement over recall; model selection, result interpretation, and communication to non-technical stakeholders. 
+
+A dedicated module on AI literacy, architectures, failure modes, prompt engineering, would foster critical rather than uncritical use.  Curricula should continue to emphasise domain reasoning, and skills that LLMs cannot replicate. Whilst, LLMs themselves can augment teaching by providing instant code feedback and generating personalised exercises at scale.
+
+
+\begin{enumerate}[nosep]
+    \item \textbf{Integrate, don't ban:} Teach responsible AI usage; require students to document AI assistance.
+    \item \textbf{Assess evaluation, not recall:} Shift toward tasks requiring judgement, interpreting ambiguous results, choosing between models, communicating to non-technical audiences.
+    \item \textbf{AI literacy module:} Teach how LLMs work, their limitations, prompt engineering, and why they hallucinate.
+    \item \textbf{``Last mile'' skills:} Emphasise business context, stakeholder communication, and presentation skills LLMs cannot replicate.
+    \item \textbf{LLMs as TAs:} Use AI to provide instant feedback on code, generate personalised exercises, and create interactive tutorials.
+\end{enumerate}
+
+% =====================================================================
+\section{Conclusion}
+\label{sec:conclusion}
+
+This project spans the full spectrum of language modelling.  The trigram (${\sim}30$\,s training, PPL\,=\,677.16) is fast but limited to 2-token context, producing fragments.  The LSTM (PPL\,=\,105.95, 84\% reduction; ${\sim}87$\,min training on 50\,K reviews) produces coherent text at $T\!=\!0.8$.  The CNN discriminator (91\% accuracy, $F_1\!=\!0.91$) confirms detectable statistical fingerprints in generated text and could serve as a GAN discriminator, though discrete tokens pose well-known gradient challenges. Memory engineering, batched prediction, strategic \texttt{del}/\texttt{gc.collect()}, and checkpointing were essential to running the full pipeline in a single notebook without OOM crashes using 16 GB unified memory.  Neither model produces human-quality text, underscoring the gap between small educational models and billion-parameter LLMs.
+
+% =====================================================================
+% Appendix
+% =====================================================================
+\appendix
+\section{Pipeline Overview \& Notation}
+\label{app:pipeline}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[
+    block/.style={draw, rounded corners, minimum width=2.6cm, minimum height=0.6cm, align=center, font=\scriptsize},
+    data/.style={block, fill=blue!8},
+    proc/.style={block, fill=green!8},
+    model/.style={block, fill=orange!10},
+    eval/.style={block, fill=red!8},
+    arrow/.style={-{Stealth[length=2mm]}, thick},
+    node distance=0.4cm and 0.8cm
+]
+\node[data] (raw) {Reviews.csv (568\,K)};
+\node[proc, right=1.2cm of raw] (clean) {Clean (393\,K)};
+\node[proc, right=1.2cm of clean] (bpe) {BPE ($V\!=\!8$K)};
+\node[model, below left=0.8cm and -0.2cm of bpe] (trigram) {Trigram (Part 2)};
+\node[model, below right=0.8cm and -0.2cm of bpe] (lstm) {LSTM (Part 3)};
+\node[eval, below=0.9cm of $(trigram)!0.5!(lstm)$] (ppl) {Perplexity};
+\node[data, below=0.5cm of lstm] (gen) {2K generated};
+\node[model, right=0.8cm of gen] (disc) {CNN Disc.\ (Part 4)};
+\draw[arrow] (raw)--(clean); \draw[arrow] (clean)--(bpe);
+\draw[arrow] (bpe)--(trigram); \draw[arrow] (bpe)--(lstm);
+\draw[arrow] (trigram)--(ppl); \draw[arrow] (lstm)--(ppl);
+\draw[arrow] (lstm)--(gen); \draw[arrow] (gen)--(disc);
+\draw[arrow] (clean.south) -- ++(0,-2.6) -| (disc.south);
+\end{tikzpicture}
+\caption{End-to-end pipeline overview.}
+\label{fig:pipeline}
+\end{figure}
+
+\vspace{-0.3cm}
+\begin{table}[H]
+\centering\small
+\begin{tabular}{cl@{\qquad}cl}
+\toprule
+\textbf{Symbol} & \textbf{Meaning} & \textbf{Symbol} & \textbf{Meaning} \\
+\midrule
+$V$ & Vocabulary size (8\,000) & $T$ & Temperature parameter \\
+$N$ & N-gram order (3) & $\text{PP}$ & Perplexity \\
+$k$ & Laplace constant (1.0) & $C(\cdot)$ & Count function \\
+\bottomrule
+\end{tabular}
+\caption{Notation used throughout this report.}
+\end{table}
+
+\section{Memory Optimisations}
+\label{app:memory}
+
+\begin{table}[H]
+\centering
+\caption{Memory optimisations applied across the pipeline.}
+\label{tab:mem-opt}
+\footnotesize
+\begin{tabularx}{\textwidth}{lXr}
+\toprule
+\textbf{Stage} & \textbf{Optimisation} & \textbf{Savings} \\
+\midrule
+BPE tokenisation & Word-level encoding cache & $30\times$ speedup \\
+LSTM data prep & \texttt{del} lists after NumPy conversion + \texttt{gc.collect()} & ${\sim}300$\,MB \\
+After LSTM training & Free training/validation arrays & ${\sim}500$\,MB \\
+Perplexity eval & Batched prediction (512 samples) & ${\sim}12.8$\,GB \\
+Before Part~4 & Release trigram model \& eval data & ${\sim}500$\,MB \\
+Checkpoints & Pickle / Keras \texttt{.save()} after each step & Crash resilience \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\section{Summary of Key Metrics}
+\label{app:metrics}
+
+\begin{table}[H]
+\centering
+\caption{Comprehensive summary of all experimental results.}
+\footnotesize
+\renewcommand{\arraystretch}{0.85}
+\begin{tabular}{llr}
+\toprule
+\textbf{Component} & \textbf{Metric} & \textbf{Value} \\
+\midrule
+\multirow{3}{*}{BPE Tokeniser}
+ & Vocabulary size & 8\,000 \\
+ & Merges performed & 7\,950 \\
+ & Encoding time (full corpus) & 11 min 24 s \\
+\midrule
+\multirow{3}{*}{Trigram Model}
+ & Unique bigram contexts & 2\,615\,860 \\
+ & Total trigram events & 36\,198\,914 \\
+ & Perplexity (5K held-out) & 677.16 \\
+\midrule
+\multirow{5}{*}{LSTM Model}
+ & Training pairs & 3\,275\,439 \\
+ & Train / val accuracy & 20.1\% / 20.7\% \\
+ & Train / val loss & 4.632 / 4.686 \\
+ & Training time (5 epochs) & ${\sim}$87 min \\
+ & Perplexity (5K held-out) & 105.95 \\
+\midrule
+\multirow{4}{*}{CNN Disc.}
+ & Test accuracy & 91\% \\
+ & Precision (Gen / Real) & 0.90 / 0.92 \\
+ & Recall (Gen / Real) & 0.92 / 0.90 \\
+ & $F_1$ (macro avg) & 0.91 \\
+\bottomrule
+\end{tabular}
+\renewcommand{\arraystretch}{1.0}
+\end{table}
+
+\end{document}
